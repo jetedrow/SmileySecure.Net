@@ -25,11 +25,11 @@ enum class CountByteOrder : uint8_t { LittleEndian = 0, BigEndian = 1 };
 /// The 128-bit key two ends of an encrypted link share: a fixed half the manufacturer and
 /// integrator agree, then a half that is new every session.
 struct EncryptionKey {
-    /// What a device leaves the factory with.  Byte order matters: the sixteen key bytes are the
-    /// fixed half least-significant byte first, then the negotiated half the same way, so this
-    /// constant is the bytes 01 23 45 67 01 23 45 67.  (An independent Rust implementation lays
-    /// it out as 67 45 23 01 ...; see docs/protocol-support.md.)
-    static constexpr uint64_t kDefaultFixedHalf = 0x6745230167452301ULL;
+    /// What a device leaves the factory with: the number 0x0123456701234567, which as key bytes,
+    /// least significant first, is 67 45 23 01 67 45 23 01.  The manual prints the digits
+    /// "0123456701234567", and whether that is a number or a byte string is not settled; this
+    /// follows the Rust `ssp` crate and, from memory, ITL's own SDK.  See docs/protocol-support.md.
+    static constexpr uint64_t kDefaultFixedHalf = 0x0123456701234567ULL;
 
     uint64_t fixed_half = kDefaultFixedHalf;
     uint64_t negotiated_half = 0;
@@ -51,9 +51,11 @@ struct EncryptionOptions {
 
     CountByteOrder count_byte_order = CountByteOrder::LittleEndian;
 
-    /// How wide the exchange primes are, 16 to 62.  Smaller exchanges faster, which matters on a
-    /// small microcontroller; 62 is as wide as a device's 64-bit arithmetic safely takes.
-    unsigned prime_bits = 62;
+    /// How wide the exchange primes are, 16 to 62.  The default is 32: a device raising a number to
+    /// a power modulo a prime in plain 64-bit arithmetic overflows once the prime exceeds 32
+    /// bits, ITL's own examples use 32-bit primes, and the same width is faster on a small
+    /// microcontroller.  Wider is opt-in, for a device known to cope.
+    unsigned prime_bits = 32;
 
     /// Use these exchange numbers instead of generating a pair.
     std::optional<KeyExchangeParameters> parameters;
@@ -97,20 +99,27 @@ public:
     EncryptionSession(const EncryptionKey& key, CountByteOrder order = CountByteOrder::LittleEndian,
                       RandomSource* random = nullptr);
 
+    ~EncryptionSession();
+    EncryptionSession(const EncryptionSession&) = delete;
+    EncryptionSession& operator=(const EncryptionSession&) = delete;
+
     const EncryptionKey& key() const noexcept { return key_; }
 
-    /// The count of the last packet sent or accepted.
+    /// The count the next packet will carry: zero after negotiation, then one more for each packet
+    /// sent or received.
     uint32_t count() const noexcept { return count_; }
 
-    /// Encrypts a command, advancing the counter.  A command that is too long is refused without
+    /// Encrypts a command, advancing the counter.  Call `decrypt()` for its reply before the next
+    /// command so the counter keeps in step.  A command that is too long is refused without
     /// touching it.
     Result<std::vector<uint8_t>> encrypt(ByteView data);
 
     /// Decrypts a reply, checking its counter against the command it answers.
     ///
-    /// The implementation guide can be read two ways: a reply repeats its command's count, or
-    /// counts itself one further.  Both are accepted, since a device only does one, and the
-    /// session follows whichever it sees.  A counter anywhere else means the two ends have lost
+    /// The implementation guide can be read two ways: a reply counts itself one past its
+    /// command's count, or repeats it.  Both are accepted, since a device only does one, and the
+    /// session follows whichever it sees.  Either way the next command carries one more than the
+    /// reply.  A counter anywhere else means the two ends have lost
     /// their place, and the keys need negotiating again.
     Result<std::vector<uint8_t>> decrypt(ByteView packet_data);
 

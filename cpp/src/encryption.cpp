@@ -124,25 +124,37 @@ EncryptionSession::EncryptionSession(const EncryptionKey& key, CountByteOrder or
       order_(order),
       random_(random != nullptr ? random : &RandomSource::system()) {}
 
+EncryptionSession::~EncryptionSession() {
+    // Through volatile pointers, so the compiler cannot decide the stores are dead.
+    volatile uint64_t* fixed = &key_.fixed_half;
+    volatile uint64_t* negotiated = &key_.negotiated_half;
+    *fixed = 0;
+    *negotiated = 0;
+}
+
 Result<std::vector<uint8_t>> EncryptionSession::encrypt(ByteView data) {
     if (data.size() > envelope::kMaxDataLength) {
         return Status::failure(Error::Encryption, "an encrypted packet carries at most 233 bytes of command");
     }
 
-    ++count_;
-    return envelope::wrap(data, cipher_, count_, order_, *random_);
+    // The count starts at zero when the keys are negotiated and goes up after each packet sent
+    // or received, so the first command carries zero.
+    const uint32_t count = count_++;
+    return envelope::wrap(data, cipher_, count, order_, *random_);
 }
 
 Result<std::vector<uint8_t>> EncryptionSession::decrypt(ByteView packet_data) {
     Result<envelope::Unwrapped> unwrapped = envelope::unwrap(packet_data, cipher_, order_);
     if (!unwrapped) return unwrapped.status();
 
-    if (unwrapped->count != count_ && unwrapped->count != count_ + 1) {
+    // After sending, `count_` is one past the command's count.  A reply counting itself carries
+    // that; one repeating the command's carries one less.
+    if (unwrapped->count != count_ && unwrapped->count != count_ - 1) {
         return Status::failure(Error::Encryption,
                                "the reply's packet counter does not follow the command's; negotiate the keys again");
     }
 
-    count_ = unwrapped->count;
+    count_ = unwrapped->count + 1;
     return std::move(unwrapped->data);
 }
 

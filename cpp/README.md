@@ -94,8 +94,10 @@ Three things to know:
   `reset_fixed_key()` are explicit calls, both refuse unless a session is running, and both end the
   session afterwards.  Record a new fixed key before sending it: a device whose key is lost can only
   be recovered by its manufacturer.
-- **Not verified against hardware.**  The counter's byte order and the fixed key's byte order are
-  the two details the documents leave open.  See
+- **Not verified against hardware.**  The counter's byte order and starting value, and the
+  fixed key's byte order, are details the documents leave open.  Prime width defaults to 32 bits.
+- **Nothing else may talk to the device during `negotiate_keys()`.**  A plain reply on an encrypted
+  link (other than KEY_NOT_SET) is refused as `Encryption`.  See
   [docs/protocol-support.md](../docs/protocol-support.md#what-the-documents-leave-open).
 
 ## Design choices

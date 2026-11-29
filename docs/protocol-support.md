@@ -121,7 +121,7 @@ would make every poll encrypt to the same ciphertext.
 
 ### What the documents leave open
 
-Four details of this layer are underdetermined, and each is handled in the open rather than by a
+Five details of this layer are underdetermined, and each is handled in the open rather than by a
 quiet guess.
 
 **The counter's byte order is not settled.** Every other multi-byte integer in SSP is little
@@ -148,13 +148,22 @@ protocol. The library recalculates and compares instead, which is the same test 
 bytes actually arrive.
 
 **The fixed key's byte order differs between implementations.** The key is sixteen bytes: the
-fixed half, then the negotiated half. This library, like the .NET one, writes each half least
-significant byte first, which makes the factory fixed half the bytes `01 23 45 67 01 23 45 67`
-exactly as the manual's text prints it. The Rust `ssp` crate's default key bytes are `67 45 23 01 67 45 23 01` -- the same number with its
-bytes the other way round. At most one of them is right, and a factory-fresh device with
-the wrong choice stops answering after the key exchange, exactly like a wrong counter byte order.
-`EncryptionOptions.FixedKey` (`fixed_key` in C++) takes the 64-bit value, so a host that finds the
-bytes need reversing can pass the byte-swapped number. **Also unconfirmed against a device.**
+fixed half, then the negotiated half, each least significant byte first. The factory fixed half is
+printed in the manual as the digits `0123456701234567`, and whether that is a number or a byte
+string is not stated. The C++ library treats it as the number `0x0123456701234567`, which makes the
+key bytes `67 45 23 01 67 45 23 01`; the Rust `ssp` crate does the same, and so, from memory and
+unverified, does ITL's own SDK. The .NET library treats the digits as bytes (`01 23 45 67 ...`) and
+is the odd one out, so it is probably wrong on this point. A factory-fresh device with the wrong
+choice stops answering after the key exchange. `EncryptionOptions.fixed_key` takes the 64-bit
+value, so either reading can be tried. **Unconfirmed against a device.**
+
+**The counter starts at zero in the C++ library, and at one in .NET.** The Rust `ssp` crate sends
+the current count and increments after each packet sent *and* each received, so the first command
+carries zero, its reply carries one, and the next command carries two. The manual's text says the
+count is reset to zero when keys are negotiated. The C++ library follows that; a reply repeating
+the command's count is accepted too. The .NET library pre-increments, so its first command carries
+one, which a device expecting zero would discard. **Unconfirmed against a device.** Because zero
+reads the same either way round, a wrong count byte order only shows from the second command.
 
 ### The generator must be larger than the modulus
 
@@ -163,9 +172,14 @@ the two primes — one sentence, easy to miss, and a device will not agree a key
 `SspKeyExchangeParameters` enforces it, generating and testing both primes itself.
 
 Both numbers are sent as 64-bit integers, but a device raises one to a random power modulo the
-other in its own 64-bit arithmetic, so the default width is 62 bits to leave that out of overflow.
-`SspEncryptionOptions.PrimeBits` lowers it for a device that refuses larger primes, and
-`Parameters` fixes the pair outright.
+other in its own 64-bit arithmetic, where a plain `(a * b) % m` overflows once the modulus passes
+32 bits. ITL's examples and the Rust crate use 32-bit primes, so the C++ library defaults to 32
+(`EncryptionOptions.prime_bits`; .NET defaults to 62 and is probably too wide for a device with
+naive arithmetic). `parameters` fixes the pair outright. Supplied numbers are validated before
+anything is sent, as are the device's reply (2 to modulus - 2) and the width.
+
+Negotiation is a sequence of three commands and is not atomic against other threads: do not send
+to the same device from another task while it runs.
 
 ### The fixed half of the key
 

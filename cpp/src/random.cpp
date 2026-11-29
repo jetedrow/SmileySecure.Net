@@ -12,7 +12,12 @@ class SystemRandom final : public RandomSource {
 public:
     void fill(uint8_t* out, size_t size) override {
         std::lock_guard<std::mutex> lock(gate_);
-        for (size_t i = 0; i < size; ++i) out[i] = static_cast<uint8_t>(device_() & 0xFF);
+        // random_device yields 32 bits a call, so take all of them.
+        size_t i = 0;
+        while (i < size) {
+            uint32_t word = device_();
+            for (int byte = 0; byte < 4 && i < size; ++byte, ++i, word >>= 8) out[i] = static_cast<uint8_t>(word & 0xFF);
+        }
     }
 
 private:

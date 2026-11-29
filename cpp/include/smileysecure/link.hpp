@@ -64,8 +64,8 @@ public:
     /// Starts encrypting everything sent to a device, and decrypting what comes back, replacing
     /// any session already running for it.
     ///
-    /// A reply that is not an encrypted block still gets through, because a device that has not
-    /// been keyed answers KEY_NOT_SET in clear and the caller has to be able to read that.
+    /// The one reply allowed through in clear is a lone KEY_NOT_SET, which a device that has not
+    /// been keyed answers; any other plain reply fails as `Encryption`, since it could be forged.
     /// @return InvalidArgument if the address does not fit in seven bits.
     Status enable_encryption(uint8_t address, const EncryptionKey& key,
                              CountByteOrder order = CountByteOrder::LittleEndian,

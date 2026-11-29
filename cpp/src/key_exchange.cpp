@@ -39,7 +39,7 @@ uint64_t mod_mul(uint64_t a, uint64_t b, uint64_t m) noexcept {
 }  // namespace
 
 uint64_t mod_pow(uint64_t base, uint64_t exponent, uint64_t modulus) noexcept {
-    if (modulus == 1) return 0;
+    if (modulus <= 1) return 0;
 
     uint64_t result = 1;
     base %= modulus;
@@ -141,11 +141,16 @@ KeyExchange::KeyExchange(const KeyExchangeParameters& parameters, uint64_t secre
       secret_(secret),
       host_intermediate_(primes::mod_pow(parameters.generator, secret, parameters.modulus)) {}
 
+KeyExchange::~KeyExchange() {
+    volatile uint64_t* secret = &secret_;
+    *secret = 0;
+}
+
 KeyExchange KeyExchange::create(const KeyExchangeParameters& parameters, RandomSource& random) {
     // In [2, modulus - 2]: anything below two makes the intermediate the generator itself or one,
     // which would hand the key to anyone watching.  The modulus is at least five, so the span is
     // never empty.
-    const uint64_t span = parameters.modulus - 3;
+    const uint64_t span = parameters.modulus >= 5 ? parameters.modulus - 3 : 1;
     const uint64_t value = random_u64(random);
     return KeyExchange(parameters, (value % span) + 2);
 }

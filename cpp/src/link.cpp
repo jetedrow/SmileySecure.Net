@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "smileysecure/link.hpp"
 
+#include "smileysecure/codes.hpp"
+
 namespace smileysecure {
 
 Link::Link(Stream& stream, LinkOptions options, Clock& clock)
@@ -42,10 +44,17 @@ Result<Packet> Link::exchange(uint8_t address, ByteView data) {
             // A device answers in the form it was asked, so an encrypted command draws an
             // encrypted reply -- but a device that has not been keyed yet answers KEY_NOT_SET in
             // clear, and that reply has to get through to be read.
-            if (session != nullptr && EncryptionSession::is_encrypted(response->data)) {
-                Result<std::vector<uint8_t>> opened = session->decrypt(response->data);
-                if (!opened) return opened.status();
-                response->data = std::move(*opened);
+            if (session != nullptr) {
+                if (EncryptionSession::is_encrypted(response->data)) {
+                    Result<std::vector<uint8_t>> opened = session->decrypt(response->data);
+                    if (!opened) return opened.status();
+                    response->data = std::move(*opened);
+                } else if (response->data.size() != 1 || response->data[0] != static_cast<uint8_t>(Response::KeyNotSet)) {
+                    // Anything else in clear while a session is running could be forged by
+                    // whoever is on the wire -- a credit, or an OK to a payout -- so it is not
+                    // let through.
+                    return Status::failure(Error::Encryption, "a plain reply arrived on an encrypted link");
+                }
             }
             return response;
         }

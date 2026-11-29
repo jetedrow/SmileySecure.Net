@@ -89,9 +89,10 @@ TEST(the_key_is_the_fixed_half_then_the_negotiated_half_least_significant_byte_f
     CHECK(bytes == key_of("01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 10"));
 }
 
-TEST(the_factory_fixed_half_is_the_bytes_01_23_45_67_twice) {
+// Assumed, not verified against a device: see docs/protocol-support.md.
+TEST(the_factory_fixed_half_is_the_number_0123456701234567_written_least_significant_first) {
     const auto bytes = EncryptionKey{}.to_array();
-    CHECK(bytes == key_of("01 23 45 67 01 23 45 67 00 00 00 00 00 00 00 00"));
+    CHECK(bytes == key_of("67 45 23 01 67 45 23 01 00 00 00 00 00 00 00 00"));
 }
 
 // ---- the envelope ----------------------------------------------------------------------------
@@ -117,18 +118,18 @@ TEST(a_wrapped_command_matches_an_independent_implementation) {
 
     auto little = envelope::wrap(V{0x0A, 1, 2, 3}, cipher, 42, CountByteOrder::LittleEndian, random);
     REQUIRE(little.ok());
-    CHECK_EQ(*little, sstest::bytes("7E 19 0C C6 51 55 61 D2 6D 4E AF 7D EB 88 21 0B 09"));
+    CHECK_EQ(*little, sstest::bytes("7E 60 09 E4 4A BC 47 B0 0F 92 66 4F 0F DA B2 59 1E"));
 
     auto big = envelope::wrap(V{0x07}, cipher, 1, CountByteOrder::BigEndian, random);
     REQUIRE(big.ok());
-    CHECK_EQ(*big, sstest::bytes("7E 16 FC 4B 77 DD 17 C6 E4 10 2D CE FB 90 41 A9 57"));
+    CHECK_EQ(*big, sstest::bytes("7E 7D 5A D6 08 05 FE CA 26 1F 05 72 42 3F A2 5D B2"));
 
     V twenty;
     for (uint8_t i = 0; i < 20; ++i) twenty.push_back(i);
     auto two_blocks = envelope::wrap(twenty, cipher, 0x01020304, CountByteOrder::LittleEndian, random);
     REQUIRE(two_blocks.ok());
-    CHECK_EQ(*two_blocks, sstest::bytes("7E BD 2E 06 D8 FC E7 E6 5E 96 15 97 11 92 C7 85 64 "
-                                        "10 65 BE 4B E4 0C DA 88 33 BA D6 99 21 21 EB AD"));
+    CHECK_EQ(*two_blocks, sstest::bytes("7E 20 04 BE 22 94 5F C4 2A 9A 95 0A 9D 5A 65 C1 21 "
+                                        "5D 19 8B D6 F2 EB 21 DA D1 25 C5 1C 4E 75 A0 20"));
 }
 
 // The one encrypted packet the implementation guide prints in full carries a single command byte
@@ -239,13 +240,14 @@ TEST(a_session_counts_each_command_it_encrypts) {
     FixedRandom random(1);
     EncryptionSession session(kSessionKey, CountByteOrder::LittleEndian, &random);
 
-    for (uint32_t expected = 1; expected <= 3; ++expected) {
+    // The first command carries zero.
+    for (uint32_t expected = 0; expected < 3; ++expected) {
         auto packet = session.encrypt(V{0x07});
         REQUIRE(packet.ok());
         auto opened = envelope::unwrap(*packet, session_cipher(), CountByteOrder::LittleEndian);
         REQUIRE(opened.ok());
         CHECK_EQ(opened->count, expected);
-        CHECK_EQ(session.count(), expected);
+        CHECK_EQ(session.count(), expected + 1);
     }
 }
 
@@ -257,16 +259,16 @@ TEST(a_command_too_long_is_refused_without_using_up_a_count) {
 
 TEST(a_reply_may_repeat_the_commands_count_or_count_itself_one_further) {
     FixedRandom random(1);
-    for (uint32_t offset : {0u, 1u}) {
+    for (uint32_t reply_count : {0u, 1u}) {
         EncryptionSession host(kSessionKey, CountByteOrder::LittleEndian, &random);
-        REQUIRE(host.encrypt(V{0x07}).ok());
+        REQUIRE(host.encrypt(V{0x07}).ok());  // carries 0
 
-        auto reply = envelope::wrap(V{kOk}, session_cipher(), host.count() + offset, CountByteOrder::LittleEndian, random);
+        auto reply = envelope::wrap(V{kOk}, session_cipher(), reply_count, CountByteOrder::LittleEndian, random);
         REQUIRE(reply.ok());
         auto opened = host.decrypt(*reply);
         REQUIRE(opened.ok());
         CHECK_EQ(*opened, V{kOk});
-        CHECK_EQ(host.count(), 1u + offset);
+        CHECK_EQ(host.count(), reply_count + 1);  // the next command follows the reply
     }
 }
 
@@ -275,7 +277,7 @@ TEST(a_reply_whose_count_has_drifted_is_refused) {
     EncryptionSession host(kSessionKey, CountByteOrder::LittleEndian, &random);
     REQUIRE(host.encrypt(V{0x07}).ok());
 
-    for (uint32_t wrong : {0u, 3u, 1000u}) {
+    for (uint32_t wrong : {2u, 3u, 1000u, 0xFFFFFFFFu}) {
         auto reply = envelope::wrap(V{kOk}, session_cipher(), wrong, CountByteOrder::LittleEndian, random);
         REQUIRE(reply.ok());
         CHECK_EQ(host.decrypt(*reply).status().error, Error::Encryption);
@@ -432,15 +434,17 @@ private:
         // answering and stays that way until it is power cycled; going quiet is the part a test
         // can see.
         if (!opened) return {};
-        if (opened->count != count_ + 1) return {};
-        count_ = opened->count;
+        if (opened->count != count_) return {};
+
+        // A reply repeats the command's count, or counts itself one further, as the reading goes.
+        const uint32_t reply_count = counts_reply_separately ? opened->count + 1 : opened->count;
+        count_ = reply_count + 1;
 
         received_encrypted.push_back(true);
         received_commands.push_back(opened->data);
         const V reply = answer_plain(opened->data);
 
-        if (counts_reply_separately) ++count_;
-        auto sealed = envelope::wrap(reply, cipher, count_, order_, random_);
+        auto sealed = envelope::wrap(reply, cipher, reply_count, order_, random_);
         return *sealed;
     }
 
@@ -643,7 +647,10 @@ TEST(a_host_reading_the_count_the_wrong_way_round_is_not_answered) {
     options.encryption.count_byte_order = CountByteOrder::BigEndian;
     EncryptedHarness h(options);  // the far end counts little endian
 
+    // The first command carries a count of zero, which reads the same either way round, so the
+    // mismatch only shows from the second.
     REQUIRE(h.device->negotiate_keys().ok());
+    CHECK(h.device->enable().ok());
     CHECK_EQ(h.device->enable().error, Error::NoUsableReply);
 }
 
@@ -755,13 +762,9 @@ TEST(a_failed_exchange_leaves_no_session_behind) {
 
 TEST(a_device_that_refuses_the_exchange_is_reported_with_its_code) {
     EncryptedHarness h;
-    EncryptionOptions options = h.bus.options().encryption;
+    h.simulator.handler = [](const V& command) -> V { return command[0] == 0x4C ? V{0xF4} : V{kOk}; };
 
-    // A generator below the modulus is something no device accepts; built by hand because
-    // `create()` would not let a host send it.
-    options.parameters = KeyExchangeParameters{1287821ULL, 982451653ULL};
-
-    auto key = h.device->negotiate_keys(options);
+    auto key = h.device->negotiate_keys();
     CHECK_EQ(key.status().error, Error::Refused);
     CHECK_EQ(key.status().response, 0xF4);
     CHECK(!h.device->is_encrypted());
@@ -793,6 +796,7 @@ TEST(a_reply_too_short_to_hold_the_devices_half_is_reported) {
 TEST(a_retried_encrypted_command_repeats_the_same_bytes) {
     sstest::FakeClock clock;
     sstest::DeviceSimulator simulator(clock);
+    simulator.replay_repeats = true;
     DeviceOptions retrying = EncryptedHarness::small_primes();
     retrying.link.max_retries = 2;
     retrying.link.response_timeout_ms = 200;
@@ -808,4 +812,117 @@ TEST(a_retried_encrypted_command_repeats_the_same_bytes) {
     REQUIRE(simulator.received_commands.size() == before + 2);
     CHECK_EQ(simulator.received_commands[before], simulator.received_commands[before + 1]);
     CHECK(simulator.received_commands[before][0] == 0x7E);
+}
+
+// The case that matters on a real wire: the device heard the command and acted on it, but the
+// reply was corrupted, so the host asks again and the device answers from its cache.
+TEST(a_corrupted_encrypted_reply_is_retried_and_answered_from_the_devices_cache) {
+    sstest::FakeClock clock;
+    sstest::DeviceSimulator simulator(clock);
+    simulator.replay_repeats = true;
+    DeviceOptions options = EncryptedHarness::small_primes();
+    options.link.max_retries = 2;
+    options.link.response_timeout_ms = 200;
+    Bus bus(simulator, options, clock);
+    EncryptedDevice far_end(simulator);
+
+    REQUIRE(bus.device(0)->negotiate_keys().ok());
+    const size_t acted_on = far_end.received_commands.size();
+    simulator.corrupt_next_replies = 1;
+
+    CHECK(bus.device(0)->enable().ok());
+    CHECK_EQ(far_end.received_commands.size(), acted_on + 1);  // acted on once, answered twice
+    CHECK(bus.device(0)->enable().ok());                       // and the counters are still in step
+}
+
+// A plain reply on an encrypted link could be forged by anyone on the wire; only KEY_NOT_SET,
+// which an unkeyed device must answer in clear, is let through.
+TEST(a_plain_reply_on_an_encrypted_link_is_refused_except_key_not_set) {
+    EncryptedHarness h;
+    REQUIRE(h.device->negotiate_keys().ok());
+
+    h.simulator.handler = [](const V&) { return V{kOk, 0xEE, 0x03}; };
+    auto forged = h.device->send(Command::Poll);
+    CHECK_EQ(forged.status().error, Error::Encryption);
+
+    h.simulator.handler = [](const V&) { return V{kKeyNotSet}; };
+    auto honest = h.device->send(Command::Enable);
+    REQUIRE(honest.ok());
+    CHECK_EQ(honest->code, kKeyNotSet);
+}
+
+TEST(an_encrypted_reply_under_another_key_is_not_retried) {
+    EncryptedHarness h;
+    REQUIRE(h.device->negotiate_keys().ok());
+
+    FixedRandom random(3);
+    h.simulator.handler = [&](const V&) {
+        const EncryptionKey other{1, 2};
+        return *envelope::wrap(V{kOk}, Aes128(other.to_array()), 1, CountByteOrder::LittleEndian, random);
+    };
+
+    const size_t before = h.simulator.received_commands.size();
+    CHECK_EQ(h.device->enable().error, Error::Encryption);
+    CHECK_EQ(h.simulator.received_commands.size(), before + 1);
+}
+
+TEST(each_address_has_its_own_session) {
+    sstest::FakeClock clock;
+    sstest::DeviceSimulator simulator(clock, 0);
+    DeviceOptions options = EncryptedHarness::small_primes();
+    options.link.max_retries = 0;
+    options.link.response_timeout_ms = 200;
+    Bus bus(simulator, options, clock);
+    EncryptedDevice far_end(simulator);
+
+    REQUIRE(bus.device(0)->negotiate_keys().ok());
+    CHECK(bus.device(0)->is_encrypted());
+    CHECK(!bus.device(16)->is_encrypted());
+}
+
+TEST(a_session_key_can_be_read_back_from_the_link_and_is_forgotten_on_stop) {
+    EncryptedHarness h;
+    auto key = h.device->negotiate_keys();
+    REQUIRE(key.ok());
+    CHECK(h.bus.link().encryption_key(0) == std::optional<EncryptionKey>(*key));
+    h.device->stop_encrypting();
+    CHECK(!h.bus.link().encryption_key(0).has_value());
+}
+
+// Exchange numbers that cannot hide a secret must be refused before anything is sent, not crash.
+TEST(unusable_exchange_parameters_are_refused_before_anything_is_sent) {
+    EncryptedHarness h;
+    for (auto bad : {KeyExchangeParameters{7, 3}, KeyExchangeParameters{7, 0}, KeyExchangeParameters{9, 11},
+                     KeyExchangeParameters{982451653ULL, 1287821ULL * 2}}) {
+        EncryptionOptions options = h.bus.options().encryption;
+        options.parameters = bad;
+        CHECK_EQ(h.device->negotiate_keys(options).status().error, Error::InvalidArgument);
+    }
+    CHECK(h.far_end.received_commands.empty());
+}
+
+TEST(a_bad_prime_width_does_not_cost_a_working_session) {
+    EncryptedHarness h;
+    REQUIRE(h.device->negotiate_keys().ok());
+
+    EncryptionOptions options = h.bus.options().encryption;
+    options.prime_bits = 70;
+    CHECK_EQ(h.device->negotiate_keys(options).status().error, Error::InvalidArgument);
+    CHECK(h.device->is_encrypted());
+    CHECK(h.device->enable().ok());
+}
+
+TEST(a_devices_half_of_the_exchange_that_anyone_could_guess_is_refused) {
+    for (uint64_t guessable : {0ULL, 1ULL}) {
+        EncryptedHarness h;
+        h.far_end.secret = 1234567;
+        h.simulator.handler = [guessable](const V& command) -> V {
+            if (command[0] != 0x4C) return {kOk};
+            V reply{kOk};
+            for (size_t i = 0; i < 8; ++i) reply.push_back(static_cast<uint8_t>(guessable >> (i * 8)));
+            return reply;
+        };
+        CHECK_EQ(h.device->negotiate_keys().status().error, Error::PacketFormat);
+        CHECK(!h.device->is_encrypted());
+    }
 }

@@ -105,15 +105,19 @@ Result<EncryptionKey> Device::negotiate_keys() { return negotiate_keys(bus_.opti
 Result<EncryptionKey> Device::negotiate_keys(const EncryptionOptions& options) {
     RandomSource& random = options.random != nullptr ? *options.random : RandomSource::system();
 
-    // The exchange itself goes in clear, even when a session is already running.
-    bus_.link().disable_encryption(address_);
-
-    Result<KeyExchangeParameters> parameters = options.parameters
-                                                   ? Result<KeyExchangeParameters>(*options.parameters)
-                                                   : KeyExchangeParameters::generate(options.prime_bits, random);
+    // Everything that can be checked is checked before the running session is touched, so a bad
+    // setting does not cost a working link.
+    Result<KeyExchangeParameters> parameters =
+        options.parameters ? KeyExchangeParameters::create(options.parameters->generator, options.parameters->modulus)
+                           : KeyExchangeParameters::generate(options.prime_bits, random);
     if (!parameters) return parameters.status();
 
     const KeyExchange exchange = KeyExchange::create(*parameters, random);
+
+    // The exchange itself goes in clear, even when a session is already running.  Nothing else
+    // should be sent to this device while it runs: a command from another task slipping in
+    // between the steps would go out in the wrong form.
+    bus_.link().disable_encryption(address_);
 
     // The order matters: a device answers Request Key Exchange with FAIL until it has both numbers.
     const auto generator_bytes = values::write_uint64(parameters->generator);
@@ -132,6 +136,11 @@ Result<EncryptionKey> Device::negotiate_keys(const EncryptionOptions& options) {
     Result<uint64_t> device_intermediate = values::read_uint64(reply->data);
     if (!device_intermediate) {
         return Status::failure(Error::PacketFormat, "the device accepted the key exchange but its reply is shorter than eight bytes");
+    }
+
+    // 0, 1 and p - 1 give a shared secret anyone can guess.
+    if (*device_intermediate < 2 || *device_intermediate > parameters->modulus - 2) {
+        return Status::failure(Error::PacketFormat, "the device's half of the key exchange is out of range");
     }
 
     EncryptionKey key;

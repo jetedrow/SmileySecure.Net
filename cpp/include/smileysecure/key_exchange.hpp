@@ -63,6 +63,11 @@ public:
 
     const KeyExchangeParameters& parameters() const noexcept { return parameters_; }
 
+    /// Overwrites the secret.
+    ~KeyExchange();
+    KeyExchange(const KeyExchange&) = default;
+    KeyExchange& operator=(const KeyExchange&) = default;
+
     /// What the host sends the device: the generator raised to the secret, modulo the modulus.
     uint64_t host_intermediate() const noexcept { return host_intermediate_; }
 
