@@ -94,6 +94,80 @@ Status Device::set_protocol_version(uint8_t version) {
     return accepted;
 }
 
+// ---- encryption -----------------------------------------------------------------------------
+
+bool Device::is_encrypted() const { return bus_.link().is_encrypted(address_); }
+
+void Device::stop_encrypting() { bus_.link().disable_encryption(address_); }
+
+Result<EncryptionKey> Device::negotiate_keys() { return negotiate_keys(bus_.options().encryption); }
+
+Result<EncryptionKey> Device::negotiate_keys(const EncryptionOptions& options) {
+    RandomSource& random = options.random != nullptr ? *options.random : RandomSource::system();
+
+    // The exchange itself goes in clear, even when a session is already running.
+    bus_.link().disable_encryption(address_);
+
+    Result<KeyExchangeParameters> parameters = options.parameters
+                                                   ? Result<KeyExchangeParameters>(*options.parameters)
+                                                   : KeyExchangeParameters::generate(options.prime_bits, random);
+    if (!parameters) return parameters.status();
+
+    const KeyExchange exchange = KeyExchange::create(*parameters, random);
+
+    // The order matters: a device answers Request Key Exchange with FAIL until it has both numbers.
+    const auto generator_bytes = values::write_uint64(parameters->generator);
+    const Status generator = command(Command::SetGenerator, ByteView(generator_bytes.data(), generator_bytes.size()));
+    if (!generator) return generator;
+
+    const auto modulus_bytes = values::write_uint64(parameters->modulus);
+    const Status modulus = command(Command::SetModulus, ByteView(modulus_bytes.data(), modulus_bytes.size()));
+    if (!modulus) return modulus;
+
+    const auto intermediate_bytes = values::write_uint64(exchange.host_intermediate());
+    Result<Reply> reply = send_checked(Command::RequestKeyExchange,
+                                       ByteView(intermediate_bytes.data(), intermediate_bytes.size()));
+    if (!reply) return reply.status();
+
+    Result<uint64_t> device_intermediate = values::read_uint64(reply->data);
+    if (!device_intermediate) {
+        return Status::failure(Error::PacketFormat, "the device accepted the key exchange but its reply is shorter than eight bytes");
+    }
+
+    EncryptionKey key;
+    key.fixed_half = options.fixed_key;
+    key.negotiated_half = exchange.create_shared_secret(*device_intermediate);
+
+    const Status started = bus_.link().enable_encryption(address_, key, options.count_byte_order, options.random);
+    if (!started) return started;
+    return key;
+}
+
+Status Device::set_fixed_key(uint64_t fixed_key) {
+    if (!is_encrypted()) {
+        return Status::failure(Error::InvalidState, "a device only accepts a new fixed key encrypted: negotiate a session key first");
+    }
+
+    const auto key_bytes = values::write_uint64(fixed_key);
+    const Status accepted = command(Command::SetFixedEncryptionKey, ByteView(key_bytes.data(), key_bytes.size()));
+    if (!accepted) return accepted;
+
+    stop_encrypting();
+    return Status::success();
+}
+
+Status Device::reset_fixed_key() {
+    if (!is_encrypted()) {
+        return Status::failure(Error::InvalidState, "a device only accepts this encrypted: negotiate a session key first");
+    }
+
+    const Status accepted = command(Command::ResetFixedEncryptionKey);
+    if (!accepted) return accepted;
+
+    stop_encrypting();
+    return Status::success();
+}
+
 Status Device::sync() {
     // The device resets its own flag on SYNC, so the link has to reset its copy too or the two
     // ends disagree about the next command's flag.

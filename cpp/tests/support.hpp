@@ -111,6 +111,10 @@ protected:
             reply_data = found != replies_.end() ? found->second : std::vector<uint8_t>{0xF2};
         }
 
+        // A reply always has at least its response code, so an empty one means the device stays
+        // silent, as a real one does when it decides it is being tampered with.
+        if (reply_data.empty()) return;
+
         smileysecure::Packet reply{address_, reply_data};
         auto logical = reply.encode(flag);
         if (!logical) return;

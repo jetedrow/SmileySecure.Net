@@ -121,7 +121,7 @@ would make every poll encrypt to the same ciphertext.
 
 ### What the documents leave open
 
-Three details of this layer are underdetermined, and each is handled in the open rather than by a
+Four details of this layer are underdetermined, and each is handled in the open rather than by a
 quiet guess.
 
 **The counter's byte order is not settled.** Every other multi-byte integer in SSP is little
@@ -146,6 +146,15 @@ block, its CRC bytes included, and expect zero. That property holds for this CRC
 remainder is appended high byte first, and eSSP sends `eCRCL` before `eCRCH` like the rest of the
 protocol. The library recalculates and compares instead, which is the same test done the way the
 bytes actually arrive.
+
+**The fixed key's byte order differs between implementations.** The key is sixteen bytes: the
+fixed half, then the negotiated half. This library, like the .NET one, writes each half least
+significant byte first, which makes the factory fixed half the bytes `01 23 45 67 01 23 45 67`
+exactly as the manual's text prints it. The Rust `ssp` crate's default key bytes are `67 45 23 01 67 45 23 01` -- the same number with its
+bytes the other way round. At most one of them is right, and a factory-fresh device with
+the wrong choice stops answering after the key exchange, exactly like a wrong counter byte order.
+`EncryptionOptions.FixedKey` (`fixed_key` in C++) takes the 64-bit value, so a host that finds the
+bytes need reversing can pass the byte-swapped number. **Also unconfirmed against a device.**
 
 ### The generator must be larger than the modulus
 

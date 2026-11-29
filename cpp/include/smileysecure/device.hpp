@@ -12,6 +12,7 @@
 
 #include "smileysecure/bytes.hpp"
 #include "smileysecure/codes.hpp"
+#include "smileysecure/encryption.hpp"
 #include "smileysecure/error.hpp"
 #include "smileysecure/event_table.hpp"
 #include "smileysecure/link.hpp"
@@ -35,6 +36,9 @@ struct DeviceOptions {
     /// device above it.  Raising it above what `event_table` covers means poll replies may stop
     /// part-way.
     uint8_t highest_protocol_version = protocol_version::kHighest;
+
+    /// How `Device::negotiate_keys()` behaves when it is not given settings of its own.
+    EncryptionOptions encryption{};
 };
 
 class Device;
@@ -125,6 +129,45 @@ public:
 
     /// Sets the device to a specific protocol version.
     Status set_protocol_version(uint8_t version);
+
+    // ---- encryption (eSSP) ---------------------------------------------------------------------
+
+    /// Whether commands to this device are being encrypted.
+    bool is_encrypted() const;
+
+    /// Agrees a session key with the device and starts encrypting everything sent to it.
+    ///
+    /// A device with encryption fitted answers every command except these with KEY_NOT_SET until
+    /// it has a key.  The three exchange commands go in clear, even when a session is already
+    /// running, because the device swaps to the new key as it answers the last of them; a host
+    /// renegotiating to recover a drifted counter would otherwise strand itself.
+    ///
+    /// This never changes a device's fixed key, which is only ever set by `set_fixed_key()`.
+    /// @return The key now in use.  Its negotiated half is different every session.
+    Result<EncryptionKey> negotiate_keys();
+    Result<EncryptionKey> negotiate_keys(const EncryptionOptions& options);
+
+    /// Stops encrypting commands to this device and forgets the session key.
+    ///
+    /// This is a decision made at this end only; the device keeps its key and will still accept
+    /// encrypted commands.  What it will not accept in clear are the commands that move money.
+    void stop_encrypting();
+
+    /// Sets the fixed half of the device's key.  Nothing here ever does this on its own: call it
+    /// only because a person asked for it.
+    ///
+    /// The device only accepts this encrypted, so a session key must have been negotiated, and
+    /// the key already in use must be known.  Afterwards the two ends no longer share a key, so
+    /// encryption stops here and the caller runs `negotiate_keys()` again with `fixed_key` set to
+    /// the new value.  Write the new value down first: a device whose fixed key is lost can only
+    /// be recovered by its manufacturer.
+    /// @return InvalidState if no session is running.
+    Status set_fixed_key(uint64_t fixed_key);
+
+    /// Puts the device's fixed key back to the factory value, `EncryptionKey::kDefaultFixedHalf`.
+    /// As with `set_fixed_key()`, the session ends and the keys must be negotiated again.
+    /// @return InvalidState if no session is running.
+    Status reset_fixed_key();
 
     // ---- the everyday commands -------------------------------------------------------------
 
