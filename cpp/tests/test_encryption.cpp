@@ -852,21 +852,27 @@ TEST(a_plain_reply_on_an_encrypted_link_is_refused_except_key_not_set) {
 }
 
 TEST(an_encrypted_reply_under_another_key_is_not_retried) {
-    EncryptedHarness h;
-    REQUIRE(h.device->negotiate_keys().ok());
+    sstest::FakeClock clock;
+    sstest::DeviceSimulator simulator(clock);
+    DeviceOptions options = EncryptedHarness::small_primes();
+    options.link.max_retries = 2;  // so a retry would show
+    options.link.response_timeout_ms = 200;
+    Bus bus(simulator, options, clock);
+    EncryptedDevice far_end(simulator);
+    REQUIRE(bus.device(0)->negotiate_keys().ok());
 
     FixedRandom random(3);
-    h.simulator.handler = [&](const V&) {
+    simulator.handler = [&](const V&) {
         const EncryptionKey other{1, 2};
         return *envelope::wrap(V{kOk}, Aes128(other.to_array()), 1, CountByteOrder::LittleEndian, random);
     };
 
-    const size_t before = h.simulator.received_commands.size();
-    CHECK_EQ(h.device->enable().error, Error::Encryption);
-    CHECK_EQ(h.simulator.received_commands.size(), before + 1);
+    const size_t before = simulator.received_commands.size();
+    CHECK_EQ(bus.device(0)->enable().error, Error::Encryption);
+    CHECK_EQ(simulator.received_commands.size(), before + 1);
 }
 
-TEST(each_address_has_its_own_session) {
+TEST(a_session_belongs_to_one_address_and_leaves_others_in_clear) {
     sstest::FakeClock clock;
     sstest::DeviceSimulator simulator(clock, 0);
     DeviceOptions options = EncryptedHarness::small_primes();
@@ -913,9 +919,8 @@ TEST(a_bad_prime_width_does_not_cost_a_working_session) {
 }
 
 TEST(a_devices_half_of_the_exchange_that_anyone_could_guess_is_refused) {
-    for (uint64_t guessable : {0ULL, 1ULL}) {
+    for (uint64_t guessable : {0ULL, 1ULL, 0xFFFFFFFFFFFFFFFFULL}) {
         EncryptedHarness h;
-        h.far_end.secret = 1234567;
         h.simulator.handler = [guessable](const V& command) -> V {
             if (command[0] != 0x4C) return {kOk};
             V reply{kOk};

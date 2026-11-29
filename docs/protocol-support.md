@@ -130,8 +130,8 @@ encrypted packet the implementation guide prints in full shows its counter as `0
 is only a plausible counter read the other way round, and that packet cannot be decrypted to check
 because its key is not published. The default is little endian and
 `SspEncryptionOptions.CountByteOrder` changes it. Getting it wrong is loud rather than subtle: the
-device finds a counter it did not expect, discards the packet, and every encrypted command times
-out from the first one. **This is the one part of the library that a real device or ITL's C source
+device finds a counter it did not expect and discards the packet (see the counter paragraph below
+for when it first shows). **This is one part of the library that a real device or ITL's C source
 still needs to confirm.**
 
 **The counter rule is described twice, differently.** In the field table it increments on every
@@ -159,11 +159,14 @@ value, so either reading can be tried. **Unconfirmed against a device.**
 
 **The counter starts at zero in the C++ library, and at one in .NET.** The Rust `ssp` crate sends
 the current count and increments after each packet sent *and* each received, so the first command
-carries zero, its reply carries one, and the next command carries two. The manual's text says the
-count is reset to zero when keys are negotiated. The C++ library follows that; a reply repeating
+carries zero, its reply carries one, and the next command carries two. The Rust crate's documentation, which reads as copied from the manual, says the
+count is reset to zero when keys are negotiated (not checked against GA138 itself). The C++ library follows that; a reply repeating
 the command's count is accepted too. The .NET library pre-increments, so its first command carries
 one, which a device expecting zero would discard. **Unconfirmed against a device.** Because zero
-reads the same either way round, a wrong count byte order only shows from the second command.
+reads the same either way round, the first command is accepted whatever the byte order; a wrong
+order then shows as a timeout from the second command (device expecting an echo), or as an
+`Encryption` error on the first reply, after the device has already acted on the command (device
+counting its reply separately).
 
 ### The generator must be larger than the modulus
 
@@ -173,10 +176,11 @@ the two primes — one sentence, easy to miss, and a device will not agree a key
 
 Both numbers are sent as 64-bit integers, but a device raises one to a random power modulo the
 other in its own 64-bit arithmetic, where a plain `(a * b) % m` overflows once the modulus passes
-32 bits. ITL's examples and the Rust crate use 32-bit primes, so the C++ library defaults to 32
+32 bits. ITL's SDK examples use 32-bit primes (per a comment in the Rust `ssp` crate, which itself
+draws full 64-bit primes), so the C++ library defaults to 32
 (`EncryptionOptions.prime_bits`; .NET defaults to 62 and is probably too wide for a device with
-naive arithmetic). `parameters` fixes the pair outright. Supplied numbers are validated before
-anything is sent, as are the device's reply (2 to modulus - 2) and the width.
+naive arithmetic). `parameters` fixes the pair outright. Supplied numbers and the width are validated before
+anything is sent; the device's reply (2 to modulus - 2) can only be checked afterwards.
 
 Negotiation is a sequence of three commands and is not atomic against other threads: do not send
 to the same device from another task while it runs.

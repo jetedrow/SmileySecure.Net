@@ -18,8 +18,8 @@ namespace smileysecure {
 ///
 /// The implementation guide says the counter is four bytes but its worked example does not make
 /// the order unambiguous, and nothing here has been checked against a device.  The default is
-/// little endian, like every other multi-byte value in the protocol; if a device rejects every
-/// encrypted command straight after a successful key exchange, try the other.
+/// little endian, like every other multi-byte value in the protocol; if a device stops answering encrypted commands from the second one after a successful key
+/// exchange (the first carries a count of zero, which reads the same either way), try the other.
 enum class CountByteOrder : uint8_t { LittleEndian = 0, BigEndian = 1 };
 
 /// The 128-bit key two ends of an encrypted link share: a fixed half the manufacturer and
