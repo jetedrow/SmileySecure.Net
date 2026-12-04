@@ -121,7 +121,7 @@ would make every poll encrypt to the same ciphertext.
 
 ### What the documents leave open
 
-Three details of this layer are underdetermined, and each is handled in the open rather than by a
+Five details of this layer are underdetermined, and each is handled in the open rather than by a
 quiet guess.
 
 **The counter's byte order is not settled.** Every other multi-byte integer in SSP is little
@@ -130,8 +130,8 @@ encrypted packet the implementation guide prints in full shows its counter as `0
 is only a plausible counter read the other way round, and that packet cannot be decrypted to check
 because its key is not published. The default is little endian and
 `SspEncryptionOptions.CountByteOrder` changes it. Getting it wrong is loud rather than subtle: the
-device finds a counter it did not expect, discards the packet, and every encrypted command times
-out from the first one. **This is the one part of the library that a real device or ITL's C source
+device finds a counter it did not expect and discards the packet (see the counter paragraph below
+for when it first shows). **This is one part of the library that a real device or ITL's C source
 still needs to confirm.**
 
 **The counter rule is described twice, differently.** In the field table it increments on every
@@ -147,6 +147,27 @@ remainder is appended high byte first, and eSSP sends `eCRCL` before `eCRCH` lik
 protocol. The library recalculates and compares instead, which is the same test done the way the
 bytes actually arrive.
 
+**The fixed key's byte order differs between implementations.** The key is sixteen bytes: the
+fixed half, then the negotiated half, each least significant byte first. The factory fixed half is
+printed in the manual as the digits `0123456701234567`, and whether that is a number or a byte
+string is not stated. The C++ library treats it as the number `0x0123456701234567`, which makes the
+key bytes `67 45 23 01 67 45 23 01`; the Rust `ssp` crate does the same, and so, from memory and
+unverified, does ITL's own SDK. The .NET library treats the digits as bytes (`01 23 45 67 ...`) and
+is the odd one out, so it is probably wrong on this point. A factory-fresh device with the wrong
+choice stops answering after the key exchange. `EncryptionOptions.fixed_key` takes the 64-bit
+value, so either reading can be tried. **Unconfirmed against a device.**
+
+**The counter starts at zero in the C++ library, and at one in .NET.** The Rust `ssp` crate sends
+the current count and increments after each packet sent *and* each received, so the first command
+carries zero, its reply carries one, and the next command carries two. The Rust crate's documentation, which reads as copied from the manual, says the
+count is reset to zero when keys are negotiated (not checked against GA138 itself). The C++ library follows that; a reply repeating
+the command's count is accepted too. The .NET library pre-increments, so its first command carries
+one, which a device expecting zero would discard. **Unconfirmed against a device.** Because zero
+reads the same either way round, the first command is accepted whatever the byte order; a wrong
+order then shows as a timeout from the second command (device expecting an echo), or as an
+`Encryption` error on the first reply, after the device has already acted on the command (device
+counting its reply separately).
+
 ### The generator must be larger than the modulus
 
 Unusually for Diffie-Hellman, the implementation guide requires the generator to be the larger of
@@ -154,9 +175,15 @@ the two primes — one sentence, easy to miss, and a device will not agree a key
 `SspKeyExchangeParameters` enforces it, generating and testing both primes itself.
 
 Both numbers are sent as 64-bit integers, but a device raises one to a random power modulo the
-other in its own 64-bit arithmetic, so the default width is 62 bits to leave that out of overflow.
-`SspEncryptionOptions.PrimeBits` lowers it for a device that refuses larger primes, and
-`Parameters` fixes the pair outright.
+other in its own 64-bit arithmetic, where a plain `(a * b) % m` overflows once the modulus passes
+32 bits. ITL's SDK examples use 32-bit primes (per a comment in the Rust `ssp` crate, which itself
+draws full 64-bit primes), so the C++ library defaults to 32
+(`EncryptionOptions.prime_bits`; .NET defaults to 62 and is probably too wide for a device with
+naive arithmetic). `parameters` fixes the pair outright. Supplied numbers and the width are validated before
+anything is sent; the device's reply (2 to modulus - 2) can only be checked afterwards.
+
+Negotiation is a sequence of three commands and is not atomic against other threads: do not send
+to the same device from another task while it runs.
 
 ### The fixed half of the key
 

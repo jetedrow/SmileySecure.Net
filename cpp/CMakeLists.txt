@@ -14,17 +14,21 @@ option(SMILEYSECURE_BUILD_TESTS "Build the test suite" ${SMILEYSECURE_TOP_LEVEL}
 option(SMILEYSECURE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 set(SMILEYSECURE_SOURCES
+    src/aes.cpp
     src/clock.cpp
     src/codes.cpp
     src/crc.cpp
     src/device.cpp
+    src/encryption.cpp
     src/error.cpp
     src/event_table.cpp
     src/host.cpp
+    src/key_exchange.cpp
     src/link.cpp
     src/message.cpp
     src/packet.cpp
     src/poll.cpp
+    src/random.cpp
     src/setup.cpp
     src/values.cpp
 )

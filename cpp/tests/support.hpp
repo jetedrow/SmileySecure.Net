@@ -8,6 +8,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include "smileysecure/packet.hpp"
@@ -76,6 +77,10 @@ public:
     /// Called for each command instead of the fixed replies, when set.
     std::function<std::vector<uint8_t>(const std::vector<uint8_t>& command)> handler;
 
+    /// When set, a command repeating the previous one's sequence flag and bytes is answered from
+    /// a cache without being acted on again, as a real device answers a retransmission.
+    bool replay_repeats = false;
+
     int drop_next_replies = 0;
     int corrupt_next_replies = 0;
     std::vector<std::vector<uint8_t>> received_commands;
@@ -98,6 +103,15 @@ protected:
         received_commands.push_back(packet->data);
         received_sequence_flags.push_back(flag);
 
+        if (replay_repeats && last_reply_ && last_flag_ == flag && last_command_ == packet->data) {
+            if (drop_next_replies > 0) {
+                --drop_next_replies;
+                return;
+            }
+            feed(*last_reply_);
+            return;
+        }
+
         if (drop_next_replies > 0) {
             --drop_next_replies;
             return;
@@ -111,21 +125,41 @@ protected:
             reply_data = found != replies_.end() ? found->second : std::vector<uint8_t>{0xF2};
         }
 
+        // A reply always has at least its response code, so an empty one means the device stays
+        // silent, as a real one does when it decides it is being tampered with.
+        if (reply_data.empty()) return;
+
         smileysecure::Packet reply{address_, reply_data};
         auto logical = reply.encode(flag);
         if (!logical) return;
 
+        bool corrupt_this = false;
         if (corrupt_next_replies > 0) {
             --corrupt_next_replies;
+            corrupt_this = true;
             logical->back() ^= 0xFF;
         }
 
         MemoryStream out;
         smileysecure::write_packet(out, *logical);
+        last_flag_ = flag;
+        last_command_ = packet->data;
+        last_reply_ = out.written;  // cached clean: only this delivery is corrupted
+        if (corrupt_this) {
+            // `logical` was corrupted before framing, so the cached copy is the corrupt one too;
+            // re-frame a clean reply for any replay.
+            auto clean = reply.encode(flag);
+            MemoryStream clean_out;
+            smileysecure::write_packet(clean_out, *clean);
+            last_reply_ = clean_out.written;
+        }
         feed(out.written);
     }
 
 private:
+    bool last_flag_ = false;
+    std::vector<uint8_t> last_command_;
+    std::optional<std::vector<uint8_t>> last_reply_;
     uint8_t address_;
     std::map<uint8_t, std::vector<uint8_t>> replies_;
 };
